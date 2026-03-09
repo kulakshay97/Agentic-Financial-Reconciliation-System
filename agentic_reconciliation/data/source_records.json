@@ -1,0 +1,122 @@
+[
+    {
+        "id": "TXN-001",
+        "date": "2025-01-05",
+        "description": "Office supplies purchase",
+        "amount": 1250.00,
+        "category": "expense",
+        "reference": "REF-2025-001"
+    },
+    {
+        "id": "TXN-002",
+        "date": "2025-01-07",
+        "description": "Client payment received - Acme Corp",
+        "amount": 15000.00,
+        "category": "revenue",
+        "reference": "REF-2025-002"
+    },
+    {
+        "id": "TXN-003",
+        "date": "2025-01-10",
+        "description": "Software license renewal",
+        "amount": 4999.99,
+        "category": "expense",
+        "reference": "REF-2025-003"
+    },
+    {
+        "id": "TXN-004",
+        "date": "2025-01-12",
+        "description": "Employee salary - January batch",
+        "amount": 85000.00,
+        "category": "payroll",
+        "reference": "REF-2025-004"
+    },
+    {
+        "id": "TXN-005",
+        "date": "2025-01-15",
+        "description": "Cloud infrastructure charges",
+        "amount": 3200.50,
+        "category": "expense",
+        "reference": "REF-2025-005"
+    },
+    {
+        "id": "TXN-006",
+        "date": "2025-01-18",
+        "description": "Marketing campaign payment",
+        "amount": 7500.00,
+        "category": "expense",
+        "reference": "REF-2025-006"
+    },
+    {
+        "id": "TXN-007",
+        "date": "2025-01-20",
+        "description": "Client payment received - Beta Inc",
+        "amount": 22000.00,
+        "category": "revenue",
+        "reference": "REF-2025-007"
+    },
+    {
+        "id": "TXN-008",
+        "date": "2025-01-22",
+        "description": "Insurance premium payment",
+        "amount": 6800.00,
+        "category": "expense",
+        "reference": "REF-2025-008"
+    },
+    {
+        "id": "TXN-009",
+        "date": "2025-01-25",
+        "description": "Vendor refund - Overcharge correction",
+        "amount": 450.00,
+        "category": "refund",
+        "reference": "REF-2025-009"
+    },
+    {
+        "id": "TXN-010",
+        "date": "2025-01-28",
+        "description": "Client payment received - Gamma LLC",
+        "amount": 18500.00,
+        "category": "revenue",
+        "reference": "REF-2025-010"
+    },
+    {
+        "id": "TXN-011",
+        "date": "2025-02-01",
+        "description": "Office rent payment - February",
+        "amount": 12000.00,
+        "category": "expense",
+        "reference": "REF-2025-011"
+    },
+    {
+        "id": "TXN-012",
+        "date": "2025-02-03",
+        "description": "Equipment maintenance contract",
+        "amount": 2750.00,
+        "category": "expense",
+        "reference": "REF-2025-012"
+    },
+    {
+        "id": "TXN-013",
+        "date": "2025-02-05",
+        "description": "Tax advisory services",
+        "amount": 9500.00,
+        "category": "professional_services",
+        "reference": "REF-2025-013"
+    },
+    {
+        "id": "TXN-014",
+        "date": "2025-02-08",
+        "description": "Client payment received - Delta Corp",
+        "amount": 31000.00,
+        "category": "revenue",
+        "reference": "REF-2025-014"
+    },
+    {
+        "id": "TXN-015",
+        "date": "2025-02-10",
+        "description": "Travel expense reimbursement",
+        "amount": 1875.50,
+        "category": "expense",
+        "reference": "REF-2025-015"
+    }
+]
