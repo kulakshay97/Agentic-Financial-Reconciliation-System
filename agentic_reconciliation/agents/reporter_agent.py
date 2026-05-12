@@ -1,6 +1,7 @@
-"""Reporter Agent — Natural language audit report generation.
+"""Reporter Agent — Natural language audit report generation using LCEL.
 
-This agent receives the scored mismatches and produces a comprehensive
+This agent receives the scored mismatches and uses an LCEL chain
+(ChatPromptTemplate | LLM | StrOutputParser) to produce a comprehensive
 markdown reconciliation report with:
   • Summary statistics
   • Category breakdown
@@ -14,20 +15,24 @@ from __future__ import annotations
 
 import json
 import logging
-import os
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
 from agentic_reconciliation.state import ReconciliationState
 
 logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
-# System prompt for the Reporter LLM
+# LCEL prompt template for the Reporter
 # ─────────────────────────────────────────────
-REPORTER_SYSTEM_PROMPT = """You are a financial audit report writer.
+REPORTER_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        """You are a financial audit report writer.
 You must produce a well-structured markdown report for a reconciliation review.
 
 The report MUST have exactly these sections in order:
@@ -75,44 +80,19 @@ Specific, actionable recommendations based on the findings.
 Number each recommendation.
 
 Write in a professional, concise tone suitable for a CFO review.
-Return ONLY the markdown report. No additional commentary.
-"""
-
-
-def _build_reporter_prompt(state: ReconciliationState) -> str:
-    """Build the human-message content for the reporter LLM call.
-
-    Args:
-        state: Current graph state with all reconciliation results.
-
-    Returns:
-        Formatted string with context for report generation.
-    """
-    # Gather record counts
-    source_count = len(state.get("source_records", []))
-    internal_count = len(state.get("internal_records", []))
-
-    # Determine which mismatch data to use
-    scored = state.get("scored_mismatches", [])
-    raw_mismatches = state.get("mismatches", [])
-    has_high_risk = state.get("has_high_risk", False)
-
-    prompt_parts = [
-        f"Source records count: {source_count}",
-        f"Internal records count: {internal_count}",
-        f"Total mismatches found: {len(raw_mismatches)}",
-        f"High-risk items present: {has_high_risk}",
-        "",
-        "=== RAW MISMATCHES ===",
-        json.dumps(raw_mismatches, indent=2, default=str),
-        "",
-        "=== SCORED MISMATCHES ===",
-        json.dumps(scored, indent=2, default=str),
-        "",
-        "Generate the full markdown reconciliation report now.",
-    ]
-
-    return "\n".join(prompt_parts)
+Return ONLY the markdown report. No additional commentary."""
+    ),
+    (
+        "human",
+        "Source records count: {source_count}\n"
+        "Internal records count: {internal_count}\n"
+        "Total mismatches found: {mismatch_count}\n"
+        "High-risk items present: {has_high_risk}\n\n"
+        "=== RAW MISMATCHES ===\n{raw_mismatches}\n\n"
+        "=== SCORED MISMATCHES ===\n{scored_mismatches}\n\n"
+        "Generate the full markdown reconciliation report now."
+    ),
+])
 
 
 def _save_report(report: str, output_dir: str | Path | None = None) -> Path:
@@ -126,10 +106,7 @@ def _save_report(report: str, output_dir: str | Path | None = None) -> Path:
         Path to the saved report file.
     """
     if output_dir is None:
-        # Default to outputs/ relative to this package
-        output_dir = (
-            Path(__file__).resolve().parent.parent / "outputs"
-        )
+        output_dir = Path(__file__).resolve().parent.parent / "outputs"
     else:
         output_dir = Path(output_dir)
 
@@ -145,30 +122,43 @@ def _save_report(report: str, output_dir: str | Path | None = None) -> Path:
 # ─────────────────────────────────────────────
 
 def run_reporter(state: ReconciliationState, llm: Any) -> dict:
-    """LangGraph node: Reporter Agent.
+    """LangGraph node: Reporter Agent (LCEL chain).
 
-    Generates a comprehensive markdown reconciliation report and saves
-    it to the ``outputs/`` directory.
+    Generates a comprehensive markdown reconciliation report using an LCEL
+    chain (prompt | llm | StrOutputParser) and saves it to ``outputs/``.
 
     Args:
         state: Current graph state with all reconciliation data.
-        llm: Configured LangChain LLM instance.
+        llm: Configured LangChain chat model instance.
 
     Returns:
         Dict update with the ``report`` key containing the markdown text.
     """
     logger.info("Reporter Agent: generating reconciliation report …")
 
-    messages = [
-        SystemMessage(content=REPORTER_SYSTEM_PROMPT),
-        HumanMessage(content=_build_reporter_prompt(state)),
-    ]
+    # Gather context from state
+    source_count = len(state.get("source_records", []))
+    internal_count = len(state.get("internal_records", []))
+    raw_mismatches = state.get("mismatches", [])
+    scored_mismatches = state.get("scored_mismatches", [])
+    has_high_risk = state.get("has_high_risk", False)
+
+    # ── Build and invoke the LCEL chain ──────
+    # ChatPromptTemplate | ChatModel | StrOutputParser
+    chain = REPORTER_PROMPT | llm | StrOutputParser()
 
     try:
-        response = llm.invoke(messages)
-        report_text = response.content.strip()
+        report_text = chain.invoke({
+            "source_count": source_count,
+            "internal_count": internal_count,
+            "mismatch_count": len(raw_mismatches),
+            "has_high_risk": has_high_risk,
+            "raw_mismatches": json.dumps(raw_mismatches, indent=2, default=str),
+            "scored_mismatches": json.dumps(scored_mismatches, indent=2, default=str),
+        })
 
         # Strip outer markdown fences if LLM wraps the whole report
+        report_text = report_text.strip()
         if report_text.startswith("```"):
             report_text = (
                 report_text.split("\n", 1)[1]
@@ -179,7 +169,7 @@ def run_reporter(state: ReconciliationState, llm: Any) -> dict:
             report_text = report_text[:-3].strip()
 
         # Save to file
-        report_path = _save_report(report_text)
+        _save_report(report_text)
 
         logger.info("Reporter Agent: report generated successfully.")
         return {"report": report_text}
@@ -195,7 +185,7 @@ def run_reporter(state: ReconciliationState, llm: Any) -> dict:
 
 
 def _generate_fallback_report(state: ReconciliationState) -> str:
-    """Generate a bare-bones report without LLM if the call fails.
+    """Generate a bare-bones report without LLM if the chain fails.
 
     Args:
         state: Current graph state.
@@ -221,9 +211,7 @@ def _generate_fallback_report(state: ReconciliationState) -> str:
     ]
 
     # Count categories
-    from collections import Counter
-
-    cat_counts = Counter()
+    cat_counts: Counter = Counter()
     for m in mismatches:
         cat = m.get("category", "unknown")
         if isinstance(cat, dict):
@@ -235,13 +223,9 @@ def _generate_fallback_report(state: ReconciliationState) -> str:
     for cat, count in cat_counts.items():
         lines.append(f"| {cat} | {count} |")
 
-    lines.extend([
-        "",
-        "## Risk Distribution",
-        "",
-    ])
+    lines.extend(["", "## Risk Distribution", ""])
 
-    sev_counts = Counter()
+    sev_counts: Counter = Counter()
     for s in scored:
         sev = s.get("severity", "Unknown")
         if isinstance(sev, dict):
@@ -253,11 +237,7 @@ def _generate_fallback_report(state: ReconciliationState) -> str:
     for sev, count in sev_counts.items():
         lines.append(f"| {sev} | {count} |")
 
-    lines.extend([
-        "",
-        "## Auto-Resolved Items",
-        "",
-    ])
+    lines.extend(["", "## Auto-Resolved Items", ""])
 
     auto_resolved = [
         s for s in scored
@@ -273,11 +253,7 @@ def _generate_fallback_report(state: ReconciliationState) -> str:
     else:
         lines.append("No items were auto-resolved.")
 
-    lines.extend([
-        "",
-        "## Escalated Items (Requires Human Review)",
-        "",
-    ])
+    lines.extend(["", "## Escalated Items (Requires Human Review)", ""])
 
     escalated = [
         s for s in scored

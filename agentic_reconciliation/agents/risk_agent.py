@@ -1,12 +1,12 @@
-"""Risk Scoring Agent — Severity assessment and auto-resolution.
+"""Risk Scoring Agent — Severity assessment and auto-resolution using LCEL.
 
-This agent receives classified mismatches from the Analyst Agent and:
-  1. Scores each mismatch on severity (Low / Medium / High) using
-     deterministic rules augmented by LLM reasoning.
-  2. Auto-resolves Low severity mismatches.
-  3. Flags Medium and High severity items for the Reporter Agent.
+This agent receives classified mismatches from the Analyst Agent and uses
+an LCEL chain (ChatPromptTemplate | LLM | StrOutputParser) to:
+  1. Score each mismatch on severity (Low / Medium / High).
+  2. Auto-resolve Low severity mismatches.
+  3. Flag Medium and High severity items for the Reporter Agent.
 
-Scoring rules:
+Scoring rules encoded in the prompt:
   • Transaction value > $10,000  → weight towards High
   • Duplicate entries            → base Medium
   • Missing transactions         → base Medium, High if high value
@@ -20,11 +20,11 @@ import json
 import logging
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
 from agentic_reconciliation.state import (
     Mismatch,
-    MismatchCategory,
     ReconciliationState,
     ResolutionStatus,
     ScoredMismatch,
@@ -34,9 +34,12 @@ from agentic_reconciliation.state import (
 logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
-# System prompt for the Risk Scorer LLM
+# LCEL prompt template for the Risk Scorer
 # ─────────────────────────────────────────────
-RISK_SYSTEM_PROMPT = """You are a financial risk scoring specialist.
+RISK_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        """You are a financial risk scoring specialist.
 You receive a list of reconciliation mismatches. For each mismatch, assign:
 
 1. severity: "Low", "Medium", or "High"
@@ -64,24 +67,14 @@ Return ONLY a JSON array where each element has:
   - resolution_status: "auto_resolved" | "escalated"
   - reasoning: (string)
 
-No markdown fences, no extra commentary.
-"""
-
-
-def _build_risk_prompt(mismatches: list[dict]) -> str:
-    """Format the mismatch list into a prompt for the risk LLM.
-
-    Args:
-        mismatches: List of mismatch dicts from the Analyst Agent.
-
-    Returns:
-        Human-message content string.
-    """
-    return (
-        "=== MISMATCHES TO SCORE ===\n"
-        f"{json.dumps(mismatches, indent=2)}\n\n"
+No markdown fences, no extra commentary."""
+    ),
+    (
+        "human",
+        "=== MISMATCHES TO SCORE ===\n{mismatches}\n\n"
         "Score each mismatch and return the JSON array."
-    )
+    ),
+])
 
 
 def _merge_scores(
@@ -90,23 +83,23 @@ def _merge_scores(
     """Merge LLM-produced scores with original mismatch data.
 
     Args:
-        mismatches: Original mismatch dicts.
+        mismatches: Original mismatch dicts from the Analyst Agent.
         score_list: LLM-produced scoring dicts keyed by mismatch_id.
 
     Returns:
-        List of ScoredMismatch objects.
+        List of fully-formed ScoredMismatch objects.
     """
-    # Index scores by mismatch_id for fast lookup
-    score_map: dict[str, dict] = {}
-    for s in score_list:
-        mid = s.get("mismatch_id", "")
-        score_map[mid] = s
+    # Index scores by mismatch_id for O(1) lookup
+    score_map: dict[str, dict] = {
+        s.get("mismatch_id", ""): s for s in score_list
+    }
 
     scored: list[ScoredMismatch] = []
     for mm_dict in mismatches:
         mismatch = Mismatch(**mm_dict)
         score_info = score_map.get(mismatch.mismatch_id, {})
 
+        # Parse severity
         severity_raw = score_info.get("severity", "Medium")
         try:
             severity = Severity(severity_raw)
@@ -115,11 +108,11 @@ def _merge_scores(
 
         risk_score = float(score_info.get("risk_score", 50))
 
+        # Parse resolution status
         resolution_raw = score_info.get("resolution_status", "pending")
         try:
             resolution = ResolutionStatus(resolution_raw)
         except ValueError:
-            # Default: auto-resolve Low, escalate otherwise
             resolution = (
                 ResolutionStatus.AUTO_RESOLVED
                 if severity == Severity.LOW
@@ -146,14 +139,15 @@ def _merge_scores(
 # ─────────────────────────────────────────────
 
 def run_risk_scorer(state: ReconciliationState, llm: Any) -> dict:
-    """LangGraph node: Risk Scoring Agent.
+    """LangGraph node: Risk Scoring Agent (LCEL chain).
 
-    Scores mismatches by severity, auto-resolves low-risk items,
+    Scores mismatches by severity using an LCEL chain
+    (prompt | llm | StrOutputParser), auto-resolves low-risk items,
     and flags medium/high-risk items for escalation.
 
     Args:
         state: Current graph state with ``mismatches``.
-        llm: Configured LangChain LLM instance.
+        llm: Configured LangChain chat model instance.
 
     Returns:
         Dict update with ``scored_mismatches`` and ``has_high_risk`` keys.
@@ -163,23 +157,24 @@ def run_risk_scorer(state: ReconciliationState, llm: Any) -> dict:
 
     mismatches = state["mismatches"]
 
-    messages = [
-        SystemMessage(content=RISK_SYSTEM_PROMPT),
-        HumanMessage(content=_build_risk_prompt(mismatches)),
-    ]
+    # ── Build and invoke the LCEL chain ──────
+    # ChatPromptTemplate | ChatModel | StrOutputParser
+    chain = RISK_PROMPT | llm | StrOutputParser()
 
     try:
-        response = llm.invoke(messages)
-        raw_text = response.content.strip()
+        raw_text = chain.invoke({
+            "mismatches": json.dumps(mismatches, indent=2),
+        })
         logger.debug("Risk Scorer raw LLM response:\n%s", raw_text)
 
         # Strip markdown fences if present
-        if raw_text.startswith("```"):
-            raw_text = raw_text.split("\n", 1)[1] if "\n" in raw_text else raw_text[3:]
-        if raw_text.endswith("```"):
-            raw_text = raw_text[:-3].strip()
+        text = raw_text.strip()
+        if text.startswith("```"):
+            text = text.split("\n", 1)[1] if "\n" in text else text[3:]
+        if text.endswith("```"):
+            text = text[:-3].strip()
 
-        score_list = json.loads(raw_text)
+        score_list = json.loads(text)
         if not isinstance(score_list, list):
             score_list = [score_list]
 

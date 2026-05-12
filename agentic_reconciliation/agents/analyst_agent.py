@@ -1,7 +1,8 @@
-"""Analyst Agent — Mismatch detection and classification.
+"""Analyst Agent — Mismatch detection and classification using LCEL.
 
-This agent compares source and internal financial records, using LLM
-reasoning to detect and classify mismatches into four categories:
+This agent compares source and internal financial records, using an LCEL
+chain (ChatPromptTemplate | LLM | StrOutputParser) to detect and classify
+mismatches into four categories:
   • amount_discrepancy
   • missing_transaction
   • duplicate_entry
@@ -16,7 +17,8 @@ import json
 import logging
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
 from agentic_reconciliation.state import (
     Mismatch,
@@ -28,9 +30,12 @@ from agentic_reconciliation.state import (
 logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
-# System prompt for the Analyst LLM
+# LCEL prompt template for the Analyst
 # ─────────────────────────────────────────────
-ANALYST_SYSTEM_PROMPT = """You are a senior financial reconciliation analyst.
+ANALYST_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        """You are a senior financial reconciliation analyst.
 You are given two datasets:
   1. SOURCE RECORDS — the authoritative external data.
   2. INTERNAL RECORDS — the company's own ledger.
@@ -52,29 +57,15 @@ For each mismatch, produce a JSON object with these fields:
   - details: extra context
 
 Return ONLY a JSON array of mismatch objects. No markdown fences, no commentary.
-If there are no mismatches, return an empty array: []
-"""
-
-
-def _build_analyst_prompt(
-    source_records: list[dict], internal_records: list[dict]
-) -> str:
-    """Build the human-message content for the analyst LLM call.
-
-    Args:
-        source_records: Raw source transaction dicts.
-        internal_records: Raw internal transaction dicts.
-
-    Returns:
-        Formatted string with both datasets for LLM analysis.
-    """
-    return (
-        "=== SOURCE RECORDS ===\n"
-        f"{json.dumps(source_records, indent=2)}\n\n"
-        "=== INTERNAL RECORDS ===\n"
-        f"{json.dumps(internal_records, indent=2)}\n\n"
+If there are no mismatches, return an empty array: []"""
+    ),
+    (
+        "human",
+        "=== SOURCE RECORDS ===\n{source_records}\n\n"
+        "=== INTERNAL RECORDS ===\n{internal_records}\n\n"
         "Analyze these datasets and return the JSON array of mismatches."
-    )
+    ),
+])
 
 
 def _parse_mismatches(raw_response: str) -> list[Mismatch]:
@@ -84,12 +75,11 @@ def _parse_mismatches(raw_response: str) -> list[Mismatch]:
         raw_response: Raw text from the LLM (expected to be a JSON array).
 
     Returns:
-        List of Mismatch objects.
+        List of validated Mismatch objects.
     """
     # Strip markdown fences if the LLM wraps the output
     text = raw_response.strip()
     if text.startswith("```"):
-        # Remove opening fence (possibly ```json)
         text = text.split("\n", 1)[1] if "\n" in text else text[3:]
     if text.endswith("```"):
         text = text[:-3].strip()
@@ -125,14 +115,14 @@ def _parse_mismatches(raw_response: str) -> list[Mismatch]:
 # ─────────────────────────────────────────────
 
 def run_analyst(state: ReconciliationState, llm: Any) -> dict:
-    """LangGraph node: Analyst Agent.
+    """LangGraph node: Analyst Agent (LCEL chain).
 
-    Compares source and internal records using the LLM and produces
-    a classified mismatch list.
+    Compares source and internal records using an LCEL chain
+    (prompt | llm | StrOutputParser) and produces a classified mismatch list.
 
     Args:
         state: Current graph state containing source and internal records.
-        llm: Configured LangChain LLM instance.
+        llm: Configured LangChain chat model instance.
 
     Returns:
         Dict update for the graph state with ``mismatches`` and
@@ -143,17 +133,15 @@ def run_analyst(state: ReconciliationState, llm: Any) -> dict:
     source_records = state["source_records"]
     internal_records = state["internal_records"]
 
-    # Build LLM messages
-    messages = [
-        SystemMessage(content=ANALYST_SYSTEM_PROMPT),
-        HumanMessage(
-            content=_build_analyst_prompt(source_records, internal_records)
-        ),
-    ]
+    # ── Build and invoke the LCEL chain ──────
+    # ChatPromptTemplate | ChatModel | StrOutputParser
+    chain = ANALYST_PROMPT | llm | StrOutputParser()
 
     try:
-        response = llm.invoke(messages)
-        raw_text = response.content
+        raw_text = chain.invoke({
+            "source_records": json.dumps(source_records, indent=2),
+            "internal_records": json.dumps(internal_records, indent=2),
+        })
         logger.debug("Analyst raw LLM response:\n%s", raw_text)
 
         mismatches = _parse_mismatches(raw_text)
